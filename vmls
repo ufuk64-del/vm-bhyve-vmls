@@ -1,0 +1,62 @@
+#!/bin/sh
+# vmls — a colorized `vm list` for vm-bhyve, with a guest IP column.
+#
+# vm-bhyve does not know a guest's IP (the guest assigns it via DHCP/static),
+# so for each *running* VM this looks up its fixed MAC address in the host ARP
+# table. Works when the VM shares the host L2 (bridged) and has generated some
+# traffic so it appears in ARP.
+#
+# No dependencies beyond a base FreeBSD system: /bin/sh, awk, arp, vm(-bhyve).
+# Install: copy to /usr/local/bin/vmls, chmod +x. Optional `vm ls` wrapper: see README.
+
+esc=$(printf '\033')
+grn="${esc}[32m"; ylw="${esc}[33m"; cyn="${esc}[1;36m"
+dim="${esc}[38;5;244m"; rst="${esc}[0m"
+
+# ── horizontal-rule helpers ─────────────────────────────────────────────────
+rep() { i=0; s=""; while [ "$i" -lt "$1" ]; do s="$s─"; i=$((i+1)); done; printf '%s' "$s"; }
+wN=13; wL=9; wC=4; wM=7; wS=9; wI=15
+line() { # $1=left $2=mid $3=right
+  printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n' \
+    "$dim" "$1" "$(rep $((wN+2)))" "$2" "$(rep $((wL+2)))" "$2" "$(rep $((wC+2)))" \
+    "$2" "$(rep $((wM+2)))" "$2" "$(rep $((wS+2)))" "$2" "$(rep $((wI+2)))" "$3$rst"
+}
+
+# ── ARP table: normalized-mac -> ip ─────────────────────────────────────────
+arpmap=$(arp -an 2>/dev/null | awk '{
+  ip=$2; gsub(/[()]/,"",ip); m=$4; n=split(m,o,":"); k="";
+  for(i=1;i<=n;i++){ x=o[i]; sub(/^0/,"",x); k=k (i>1?":":"") x }
+  if (n==6) print k"="ip
+}')
+
+norm() { echo "$1" | awk -F: '{k="";for(i=1;i<=NF;i++){x=$i;sub(/^0/,"",x);k=k (i>1?":":"") x}print k}'; }
+
+# ── header ──────────────────────────────────────────────────────────────────
+line "┌" "┬" "┐"
+printf '%s│%s %s%-*s%s %s│%s %s%-*s%s %s│%s %s%-*s%s %s│%s %s%-*s%s %s│%s %s%-*s%s %s│%s %s%-*s%s %s│%s\n' \
+  "$dim" "$rst" "$cyn" "$wN" "NAME" "$rst" "$dim" "$rst" "$cyn" "$wL" "LOADER" "$rst" \
+  "$dim" "$rst" "$cyn" "$wC" "CPU" "$rst" "$dim" "$rst" "$cyn" "$wM" "MEMORY" "$rst" \
+  "$dim" "$rst" "$cyn" "$wS" "STATE" "$rst" "$dim" "$rst" "$cyn" "$wI" "IP ADDRESS" "$rst" "$dim" "$rst"
+line "├" "┼" "┤"
+
+# ── rows ────────────────────────────────────────────────────────────────────
+vm list 2>/dev/null | tail -n +2 | while read -r name ds loader cpu mem vnc auto state rest; do
+  ip="-"; scol="$ylw"; sshow="$state"
+  case "$state" in
+    Running*)
+      scol="$grn"; sshow="running"
+      mac=$(vm info "$name" 2>/dev/null | awk -F': ' '/fixed-mac-address/{gsub(/ /,"",$2);print $2;exit}')
+      if [ -n "$mac" ]; then
+        key=$(norm "$mac")
+        ip=$(printf '%s\n' "$arpmap" | awk -F= -v k="$key" '$1==k{print $2;exit}')
+        [ -z "$ip" ] && ip="?"
+      fi
+      ;;
+    Stopped*) sshow="stopped" ;;
+  esac
+  printf '%s│%s %-*s %s│%s %-*s %s│%s %-*s %s│%s %-*s %s│%s %s%-*s%s %s│%s %-*s %s│%s\n' \
+    "$dim" "$rst" "$wN" "$name" "$dim" "$rst" "$wL" "$loader" "$dim" "$rst" "$wC" "$cpu" \
+    "$dim" "$rst" "$wM" "$mem" "$dim" "$rst" "$scol" "$wS" "$sshow" "$rst" "$dim" "$rst" "$wI" "$ip" "$dim" "$rst"
+done
+
+line "└" "┴" "┘"
